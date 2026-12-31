@@ -18,10 +18,12 @@ param(
     [string]$Target = "all",
     [switch]$Project,
     [switch]$Force,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$HomeDir = ""
 )
 
 $ErrorActionPreference = "Stop"
+$BaseHome = if ($HomeDir) { $HomeDir } else { $HOME }
 $RepoUrl = if ($env:FOLLOW_DB_BUILDERS_REPO) { $env:FOLLOW_DB_BUILDERS_REPO } else { "https://github.com/xyluorui/follow-db-builders.git" }
 $SkillName = "follow-db-builders"
 
@@ -68,13 +70,13 @@ try {
         )
     } else {
         switch ($Target) {
-            "claude" { $Targets = @((Join-Path $HOME ".claude\skills\$SkillName")) }
-            "agents" { $Targets = @((Join-Path $HOME ".agents\skills\$SkillName")) }
-            "cursor" { $Targets = @((Join-Path $HOME ".cursor\skills\$SkillName")) }
+            "claude" { $Targets = @((Join-Path $BaseHome ".claude\skills\$SkillName")) }
+            "agents" { $Targets = @((Join-Path $BaseHome ".agents\skills\$SkillName")) }
+            "cursor" { $Targets = @((Join-Path $BaseHome ".cursor\skills\$SkillName")) }
             "all"    { $Targets = @(
-                (Join-Path $HOME ".claude\skills\$SkillName"),
-                (Join-Path $HOME ".agents\skills\$SkillName"),
-                (Join-Path $HOME ".cursor\skills\$SkillName")
+                (Join-Path $BaseHome ".claude\skills\$SkillName"),
+                (Join-Path $BaseHome ".agents\skills\$SkillName"),
+                (Join-Path $BaseHome ".cursor\skills\$SkillName")
             )}
         }
     }

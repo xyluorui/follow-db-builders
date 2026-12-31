@@ -14,17 +14,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Run unit tests before packaging
         run: python -m unittest discover -s tests -v
 
-      - name: Build portable skill archives (flat zip + full repo skill bundle)
+      - name: Build portable skill archives (flat zip + folder-wrapped zip)
         run: |
           mkdir -p dist
           python - << 'EOF'

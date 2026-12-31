@@ -32,16 +32,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
-
-      - name: Install optional LLM dependency
-        if: ${{ secrets.LLM_API_KEY != '' }}
-        run: pip install -r requirements.txt
 
       - name: Run fetch and summarize script
         env:
@@ -57,6 +53,11 @@ jobs:
           HOURS="${{ github.event.inputs.hours || '26' }}"
           MODE="${{ github.event.inputs.mode || 'auto' }}"
           COMMIT_ARC="${{ github.event.inputs.commit_archive || 'true' }}"
+
+          # Install optional openai dependency only when running with a configured API key
+          if [ -n "$LLM_API_KEY" ] && [ "$MODE" != "dry-run" ] && [ "$MODE" != "mock" ]; then
+            pip install -r requirements.txt
+          fi
 
           EXTRA_FLAGS="--overwrite"
           if [ "$COMMIT_ARC" != "true" ]; then
