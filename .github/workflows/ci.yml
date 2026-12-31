@@ -1,0 +1,163 @@
+name: CI & Skill Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-validate:
+    name: Test & Validate (${{ matrix.os }} / Py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: '3.10'
+          - os: ubuntu-latest
+            python-version: '3.12'
+          - os: windows-latest
+            python-version: '3.11'
+          - os: windows-latest
+            python-version: '3.12'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify zero external runtime dependencies & run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Validate installer scripts syntax
+        if: runner.os == 'Linux'
+        run: bash -n install.sh
+
+      - name: Validate PowerShell installer syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "install.ps1"), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Write-Host "install.ps1 syntax OK"
+
+      - name: Smoke-test standalone install & isolated execution (Linux/macOS)
+        if: runner.os == 'Linux'
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+          HOME="$TMP_HOME" ./install.sh --target all --force
+          test -f "$TMP_HOME/.claude/skills/follow-db-builders/SKILL.md"
+          test -f "$TMP_HOME/.agents/skills/follow-db-builders/SKILL.md"
+          test -f "$TMP_HOME/.cursor/skills/follow-db-builders/SKILL.md"
+          TMP_WORK="$(mktemp -d)"
+          FOLLOW_DB_BUILDERS_HOME="$TMP_HOME/.follow-db-builders" python3 "$TMP_HOME/.claude/skills/follow-db-builders/scripts/prepare_digest.py" --sources "$TMP_HOME/.claude/skills/follow-db-builders/sources.json" --hours 26 --no-prompts --output "$TMP_WORK/out.json"
+          python3 -c "import json; d=json.load(open('$TMP_WORK/out.json', encoding='utf-8')); print('Standalone OK, ok_sources:', d['stats']['ok_sources'])"
+
+      - name: Smoke-test standalone install & isolated execution (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $TmpHome = Join-Path ([System.IO.Path]::GetTempPath()) ("fdb-home-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $TmpHome -Force | Out-Null
+          $OldHome = $env:HOME
+          try {
+            $env:HOME = $TmpHome
+            $env:USERPROFILE = $TmpHome
+            .\install.ps1 -Target all -Force
+            $SkillDir = Join-Path $TmpHome ".claude\skills\follow-db-builders"
+            if (-not (Test-Path (Join-Path $SkillDir "SKILL.md"))) { throw "SKILL.md not installed" }
+            $env:FOLLOW_DB_BUILDERS_HOME = Join-Path $TmpHome ".follow-db-builders"
+            $OutJson = Join-Path $TmpHome "out.json"
+            python "$SkillDir\scripts\prepare_digest.py" --sources "$SkillDir\sources.json" --hours 26 --no-prompts --output $OutJson
+            python -c "import json; d=json.load(open(r'$OutJson', encoding='utf-8')); print('Windows standalone OK, ok_sources:', d['stats']['ok_sources'])"
+          } finally {
+            $env:HOME = $OldHome
+            Remove-Item -Recurse -Force $TmpHome -ErrorAction SilentlyContinue
+          }
+
+      - name: Smoke-test unattended mock runner & delivery dry-run
+        run: |
+          python scripts/fetch_and_summarize.py --hours 26 --mock-llm --no-archive
+          printf "# CI Test Digest\n\n- Smoke test item\n" | python .claude/skills/follow-db-builders/scripts/deliver.py --feishu-webhook https://open.feishu.cn/mock --feishu-secret ci-secret --wecom-webhook https://qyapi.weixin.qq.com/mock --telegram-token 123:abc --telegram-chat-id 456 --dry-run
+
+  live-source-health:
+    name: Live RSS Source Health Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Verify all 54 live database RSS/Atom feeds
+        run: |
+          python scripts/verify_sources.py --json > source-health.json || true
+          python - << 'EOF'
+          import json, sys
+          data = json.load(open("source-health.json", encoding="utf-8"))
+          total, ok, failed = data["total"], data["ok"], data["failed"]
+          print(f"Live source health: {ok}/{total} OK, {failed} failed")
+          for r in data["results"]:
+              if not r["ok"]:
+                  print(f"  FAIL: {r['name']} ({r['url']}) -> {r['error']}")
+          # Require at least 90% live availability so transient remote hiccups don't break CI
+          if total == 0 or (ok / total) < 0.9:
+              print("ERROR: More than 10% of database RSS sources failed!", file=sys.stderr)
+              sys.exit(1)
+          EOF
+
+  package-skill-zip:
+    name: Build Portable Skill ZIP
+    runs-on: ubuntu-latest
+    needs: [test-and-validate]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package follow-db-builders-skill.zip (SKILL.md at zip root)
+        run: |
+          mkdir -p dist
+          python - << 'EOF'
+          from pathlib import Path
+          import zipfile
+
+          skill_dir = Path(".claude/skills/follow-db-builders")
+          out_zip = Path("dist/follow-db-builders-skill.zip")
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(skill_dir.rglob("*")):
+                  if path.is_file() and "__pycache__" not in path.parts:
+                      zf.write(path, path.relative_to(skill_dir).as_posix())
+          with zipfile.ZipFile(out_zip, "r") as zf:
+              names = zf.namelist()
+              print("Packaged files:", names)
+              assert "SKILL.md" in names, "SKILL.md must be at the root of the zip"
+              assert "sources.json" in names
+              assert "scripts/prepare_digest.py" in names
+              assert "scripts/deliver.py" in names
+          print(f"Built {out_zip} ({out_zip.stat().st_size} bytes)")
+          EOF
+
+      - name: Upload follow-db-builders-skill.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: follow-db-builders-skill
+          path: dist/follow-db-builders-skill.zip
+          retention-days: 30

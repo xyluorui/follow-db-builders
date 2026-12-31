@@ -1,0 +1,7 @@
+# 说明：核心抓取脚本（prepare_digest.py）、信源检测（verify_sources.py）与推送脚本（deliver.py）
+# 均仅使用 Python 3.10+ 标准库，零强制第三方依赖即可运行！
+#
+# 仅当你需要使用无人值守脚本 scripts/fetch_and_summarize.py 调用 OpenAI 兼容接口时，安装以下依赖：
+openai>=1.40.0
+# 可选：若希望 RSS 解析器额外启用 feedparser 容错兜底
+feedparser>=6.0.11

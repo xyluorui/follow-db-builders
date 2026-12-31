@@ -1,0 +1,89 @@
+name: Daily DB Builders Digest
+
+on:
+  schedule:
+    - cron: '30 0 * * *' # UTC 00:30 = 北京时间 08:30
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '运行模式：auto（配了 LLM_API_KEY 走大模型，未配则自动走离线预览）| mock（纯离线预览）| live（强制大模型）| dry-run（仅抓取统计）'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - mock
+          - live
+          - dry-run
+      hours:
+        description: '抓取时间窗口（小时，默认 26）'
+        required: false
+        default: '26'
+      commit_archive:
+        description: '是否将生成的日报提交保存到仓库 archive/ 目录 (true/false)'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  build-digest:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install optional LLM dependency
+        if: ${{ secrets.LLM_API_KEY != '' }}
+        run: pip install -r requirements.txt
+
+      - name: Run fetch and summarize script
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          HOURS="${{ github.event.inputs.hours || '26' }}"
+          MODE="${{ github.event.inputs.mode || 'auto' }}"
+          COMMIT_ARC="${{ github.event.inputs.commit_archive || 'true' }}"
+
+          EXTRA_FLAGS="--overwrite"
+          if [ "$COMMIT_ARC" != "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --no-archive"
+          fi
+
+          if [ "$MODE" = "dry-run" ]; then
+            python scripts/fetch_and_summarize.py --hours "$HOURS" --dry-run
+          elif [ "$MODE" = "mock" ]; then
+            python scripts/fetch_and_summarize.py --hours "$HOURS" --mock-llm $EXTRA_FLAGS
+          elif [ "$MODE" = "live" ]; then
+            python scripts/fetch_and_summarize.py --hours "$HOURS" $EXTRA_FLAGS
+          else
+            # auto mode: zero-config friendly — works even before user sets any Secrets!
+            if [ -n "$LLM_API_KEY" ]; then
+              python scripts/fetch_and_summarize.py --hours "$HOURS" $EXTRA_FLAGS
+            else
+              echo "::notice::未配置 LLM_API_KEY Secret，自动以离线摘要模式（--mock-llm）运行抓取预览；如需大模型深度提炼与推送，请在 Settings -> Secrets 中配置 LLM_API_KEY。"
+              python scripts/fetch_and_summarize.py --hours "$HOURS" --mock-llm $EXTRA_FLAGS
+            fi
+          fi
+
+      - name: Commit daily archive
+        if: ${{ (github.event.inputs.mode || 'auto') != 'dry-run' && (github.event.inputs.commit_archive || 'true') == 'true' && github.event_name != 'pull_request' }}
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git add archive/
+          git diff --cached --quiet || git commit -m "docs: add daily db builders digest"
+          git push

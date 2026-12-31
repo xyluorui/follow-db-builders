@@ -1,0 +1,16 @@
+{
+  "onboardingComplete": false,
+  "language": "zh",
+  "hours": 26,
+  "max_items_per_source": 5,
+  "max_summary_chars": 1800,
+  "focus_tags": [],
+  "enabled_groups": ["international", "domestic", "kernel"],
+  "include_releases": true,
+  "only_unseen": false,
+  "digest_depth": "standard",
+  "output_dir": "",
+  "delivery": {
+    "method": "chat"
+  }
+}
